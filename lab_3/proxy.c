@@ -97,22 +97,34 @@ static void *client_thread(void *arg) {
         }
     }
 
-    size_t sent = 0;
+    CacheChunk *chunk = NULL;
+    size_t chunk_offset = 0;
     char buffer[4096];
     pthread_mutex_lock(&entry->mtx);
     while (1) {
-        while (sent == entry->len && !entry->done) {
+        while (1) {
+            if (!chunk) {
+                chunk = entry->first;
+            }
+            while (chunk && chunk_offset == chunk->len && chunk->next) {
+                chunk = chunk->next;
+                chunk_offset = 0;
+            }
+            if ((chunk && chunk_offset < chunk->len) || entry->done) {
+                break;
+            }
             pthread_cond_wait(&entry->cond, &entry->mtx);
         }
 
-        size_t available = entry->len - sent;
+        size_t available = chunk ? chunk->len - chunk_offset : 0;
         int finished = entry->done && available == 0;
         int failed_empty = finished && entry->failed && entry->len == 0;
         if (available > sizeof(buffer)) {
             available = sizeof(buffer);
         }
         if (available) {
-            memcpy(buffer, entry->data + sent, available);
+            memcpy(buffer, chunk->data + chunk_offset, available);
+            chunk_offset += available;
         }
         pthread_mutex_unlock(&entry->mtx);
 
@@ -125,7 +137,6 @@ static void *client_thread(void *arg) {
         if (available && write_all(client, buffer, available) != 0) {
             break;
         }
-        sent += available;
         if (finished) {
             break;
         }
