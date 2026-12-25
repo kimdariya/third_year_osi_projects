@@ -8,11 +8,17 @@
 #define CACHE_MAX_BYTES ((size_t)64 * 1024 * 1024)
 #endif
 
+typedef struct CacheChunk {
+    size_t len;
+    struct CacheChunk *next;
+    char data[];
+} CacheChunk;
+
 typedef struct CacheEntry {
     char *url;
-    char *data;
+    CacheChunk *first;
+    CacheChunk *last;
     size_t len;
-    size_t cap;
     int started;
     int done;
     int failed;
@@ -28,3 +34,5 @@ void cache_release_reader(CacheEntry *entry);
 int cache_prepare_fetch(CacheEntry *entry);
 int cache_append(CacheEntry *entry, const char *data, size_t len);
 void cache_finish(CacheEntry *entry, int failed);
+
+#endif
