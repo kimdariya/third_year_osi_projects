@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CACHE_GROWTH 16384
-
 static pthread_rwlock_t cache_lock = PTHREAD_RWLOCK_INITIALIZER;
 static CacheEntry *head;
 static CacheEntry *tail;
@@ -32,12 +30,17 @@ static void unlink_entry(CacheEntry *entry) {
     }
     entry->prev = NULL;
     entry->next = NULL;
-    total_bytes -= entry->cap;
+    total_bytes -= entry->len;
 }
 
 static void free_entry(CacheEntry *entry) {
     free(entry->url);
-    free(entry->data);
+    CacheChunk *chunk = entry->first;
+    while (chunk) {
+        CacheChunk *next = chunk->next;
+        free(chunk);
+        chunk = next;
+    }
     pthread_cond_destroy(&entry->cond);
     pthread_mutex_destroy(&entry->mtx);
     free(entry);
@@ -163,41 +166,36 @@ int cache_append(CacheEntry *entry, const char *data, size_t len) {
         return 0;
     }
 
-    size_t required = entry->len + len;
-    size_t new_cap = entry->cap;
-    if (required > new_cap) {
-        new_cap = ((required + CACHE_GROWTH - 1) / CACHE_GROWTH) * CACHE_GROWTH;
-        if (new_cap > CACHE_MAX_BYTES) {
-            new_cap = required;
-        }
-    }
-
-    size_t extra = new_cap - entry->cap;
-    if (extra > CACHE_MAX_BYTES - total_bytes) {
-        evict_fifo(extra, entry);
-    }
-    if (extra > CACHE_MAX_BYTES - total_bytes) {
+    CacheChunk *chunk = malloc(sizeof(*chunk) + len);
+    if (!chunk) {
         entry->failed = 1;
         pthread_mutex_unlock(&entry->mtx);
         pthread_rwlock_unlock(&cache_lock);
         return 0;
     }
 
-    if (new_cap > entry->cap) {
-        char *new_data = realloc(entry->data, new_cap);
-        if (!new_data) {
-            entry->failed = 1;
-            pthread_mutex_unlock(&entry->mtx);
-            pthread_rwlock_unlock(&cache_lock);
-            return 0;
-        }
-        entry->data = new_data;
-        entry->cap = new_cap;
-        total_bytes += extra;
+    if (len > CACHE_MAX_BYTES - total_bytes) {
+        evict_fifo(len, entry);
+    }
+    if (len > CACHE_MAX_BYTES - total_bytes) {
+        free(chunk);
+        entry->failed = 1;
+        pthread_mutex_unlock(&entry->mtx);
+        pthread_rwlock_unlock(&cache_lock);
+        return 0;
     }
 
-    memcpy(entry->data + entry->len, data, len);
-    entry->len = required;
+    chunk->len = len;
+    chunk->next = NULL;
+    memcpy(chunk->data, data, len);
+    if (entry->last) {
+        entry->last->next = chunk;
+    } else {
+        entry->first = chunk;
+    }
+    entry->last = chunk;
+    entry->len += len;
+    total_bytes += len;
     pthread_cond_broadcast(&entry->cond);
     pthread_mutex_unlock(&entry->mtx);
     pthread_rwlock_unlock(&cache_lock);
